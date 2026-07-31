@@ -1,8 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Raspberry Pi 4 — 3D Exploded Viewer</title>
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#111;color:#eee;font-family:Segoe UI,Arial,sans-serif}
@@ -12,8 +11,7 @@ label{display:flex;justify-content:space-between;font-size:12px;margin:13px 0 7p
 input[type=range]{width:100%}button{width:100%;padding:9px;margin-top:8px;border:1px solid #3b424b;border-radius:7px;background:#20262e;color:#fff;cursor:pointer}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:7px}.row button{margin:0}
 #parts{max-height:140px;overflow:auto;margin-top:7px;border:1px solid #30363e;border-radius:7px}
-.part{font-size:11px;padding:7px 9px;border-bottom:1px solid #252b32;cursor:pointer}.part:hover{background:#282f38}
-.part.active{outline:1px solid #7f8a96;background:#252c34}
+.part{font-size:11px;padding:7px 9px;border-bottom:1px solid #252b32;cursor:pointer}.part:hover{background:#282f38}.part.active{background:#26313c;outline:1px solid #7d8b99}
 #status{font-size:11px;color:#a3abb5;line-height:1.45;margin-top:11px}
 #hint{position:fixed;left:14px;bottom:14px;background:#15191ddd;border:1px solid #343a42;border-radius:7px;padding:7px 9px;font-size:11px;color:#a3abb5}
 </style>
@@ -23,10 +21,10 @@ input[type=range]{width:100%}button{width:100%;padding:9px;margin-top:8px;border
 </head>
 <body>
 <div id="viewer"></div>
-<div id="hint">Drag rotate · Wheel zoom · Right-drag pan · Click a component to focus</div>
+<div id="hint">Drag rotate · Wheel zoom · Right-drag pan · Click a component to isolate</div>
 <div id="panel">
 <h1>Raspberry Pi 4 Model B</h1>
-<div class="sub">Original GLB materials preserved</div>
+<div class="sub">Click a component to isolate it</div>
 <label>Explode <span id="pct">0%</span></label>
 <input id="slider" type="range" min="0" max="100" value="0">
 <div class="row"><button id="play">▶ Explode</button><button id="reset">↺ Reset</button></div>
@@ -57,181 +55,156 @@ renderer.toneMappingExposure=1;
 $("viewer").appendChild(renderer.domElement);
 
 const controls=new OrbitControls(camera,renderer.domElement);
-controls.enableDamping=true;
-controls.dampingFactor=.08;
+controls.enableDamping=true;controls.dampingFactor=.08;
 
 scene.add(new THREE.HemisphereLight(0xffffff,0x555555,1.6));
 let key=new THREE.DirectionalLight(0xffffff,1.8);key.position.set(4,6,8);scene.add(key);
 let fill=new THREE.DirectionalLight(0xffffff,.8);fill.position.set(-4,-2,5);scene.add(fill);
 
 let root,meshes=[],originals=[],modelSize=1,playing=false,edges=true;
-let focused=null;
+let selected=null;
+const savedMaterials=new Map();
 
-function getWorldBox(obj){
-  obj.updateWorldMatrix(true,true);
-  return new THREE.Box3().setFromObject(obj);
-}
+function getBox(obj){obj.updateWorldMatrix(true,true);return new THREE.Box3().setFromObject(obj)}
 
-function frameObject(obj, padding=1.8){
-  const box=getWorldBox(obj);
-  if(box.isEmpty()) return;
-  const center=box.getCenter(new THREE.Vector3());
-  const size=box.getSize(new THREE.Vector3());
-  const radius=Math.max(size.x,size.y,size.z)*0.5 || 0.01;
-  const distance=radius / Math.tan(THREE.MathUtils.degToRad(camera.fov*0.5)) * padding;
-
-  // Preserve the current viewing direction, but move camera toward the selected part.
-  let dir=camera.position.clone().sub(controls.target);
-  if(dir.lengthSq()<1e-8) dir.set(1,1,1);
-  dir.normalize();
-
-  controls.target.copy(center);
-  camera.position.copy(center).add(dir.multiplyScalar(distance));
-  camera.near=Math.max(radius/1000,.00001);
-  camera.far=Math.max(distance*20,100);
-  camera.updateProjectionMatrix();
-  controls.update();
+function frameObject(obj,padding=2.8){
+ const box=getBox(obj);if(box.isEmpty())return;
+ const center=box.getCenter(new THREE.Vector3());
+ const size=box.getSize(new THREE.Vector3());
+ const radius=Math.max(size.x,size.y,size.z)*.5||.01;
+ const distance=radius/Math.tan(THREE.MathUtils.degToRad(camera.fov*.5))*padding;
+ let dir=camera.position.clone().sub(controls.target);
+ if(dir.lengthSq()<1e-8)dir.set(1,1,1);
+ dir.normalize();
+ controls.target.copy(center);
+ camera.position.copy(center).add(dir.multiplyScalar(distance));
+ camera.near=Math.max(radius/1000,.00001);
+ camera.far=Math.max(distance*20,100);
+ camera.updateProjectionMatrix();
+ controls.update();
 }
 
 function frameWhole(){
-  const box=getWorldBox(root);
-  const size=box.getSize(new THREE.Vector3());
-  const center=box.getCenter(new THREE.Vector3());
-  const radius=Math.max(size.x,size.y,size.z)*.5||1;
-  const distance=radius/Math.tan(THREE.MathUtils.degToRad(camera.fov*.5))*1.8;
-  controls.target.copy(center);
-  camera.position.set(center.x+distance*.8,center.y+distance*.65,center.z+distance);
-  camera.near=Math.max(radius/100000,.00001);
-  camera.far=Math.max(distance*20,100);
-  camera.updateProjectionMatrix();
-  controls.update();
+ const box=getBox(root),center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3());
+ const radius=Math.max(...size.toArray())*.5||1;
+ const distance=radius/Math.tan(THREE.MathUtils.degToRad(camera.fov*.5))*1.8;
+ controls.target.copy(center);
+ camera.position.set(center.x+distance*.8,center.y+distance*.65,center.z+distance);
+ camera.near=Math.max(radius/100000,.00001);camera.far=Math.max(distance*20,100);
+ camera.updateProjectionMatrix();controls.update();
 }
 
 function addEdges(m){
  const e=new THREE.EdgesGeometry(m.geometry,35);
  const line=new THREE.LineSegments(e,new THREE.LineBasicMaterial({color:0x111111,transparent:true,opacity:.55,depthWrite:false}));
- line.userData.viewerEdge=true;
- m.add(line);
- m.userData.viewerEdge=line;
+ line.userData.viewerEdge=true;m.add(line);m.userData.viewerEdge=line;
 }
 
 function build(){
- meshes=[];
- root.traverse(o=>{if(o.isMesh)meshes.push(o)});
- root.updateMatrixWorld(true);
-
- // Store local transforms and world-space centers before any explosion movement.
- originals=meshes.map(m=>({
-   position:m.position.clone(),
-   quaternion:m.quaternion.clone(),
-   scale:m.scale.clone(),
-   center:getWorldBox(m).getCenter(new THREE.Vector3())
- }));
-
+ meshes=[];root.traverse(o=>{if(o.isMesh)meshes.push(o)});root.updateMatrixWorld(true);
+ originals=meshes.map(m=>({position:m.position.clone(),quaternion:m.quaternion.clone(),scale:m.scale.clone(),center:getBox(m).getCenter(new THREE.Vector3())}));
  meshes.forEach(addEdges);
- $("count").textContent=meshes.length;
- $("parts").innerHTML="";
-
+ $("count").textContent=meshes.length;$("parts").innerHTML="";
  meshes.forEach((m,i)=>{
-   const d=document.createElement("div");
-   d.className="part";
+   const d=document.createElement("div");d.className="part";
    d.textContent=(i+1)+". "+(m.name||"Component");
-   d.onclick=()=>selectComponent(i,d);
-   $("parts").appendChild(d);
+   d.onclick=()=>selectComponent(i,d);$("parts").appendChild(d);
  });
+}
+
+function materialFor(m){
+ if(!savedMaterials.has(m))savedMaterials.set(m,m.material);
+ return m.material;
+}
+
+function isolateMaterial(m,on){
+ const original=materialFor(m);
+ if(on){
+   // Clone only the selected material so the original GLB material remains intact.
+   const clone=original.clone();
+   clone.transparent=false;clone.opacity=1;clone.depthWrite=true;
+   clone.emissive=new THREE.Color(0x223f5f);
+   clone.emissiveIntensity=.55;
+   m.material=clone;
+ }else{
+   m.material=original;
+ }
+}
+
+function setIsolation(index){
+ meshes.forEach((m,i)=>{
+   const original=materialFor(m);
+   if(i===index){
+     m.material=original;
+     const highlight=original.clone();
+     highlight.emissive=new THREE.Color(0x234e78);
+     highlight.emissiveIntensity=.7;
+     highlight.transparent=false;
+     highlight.opacity=1;
+     m.material=highlight;
+   }else{
+     const ghost=original.clone();
+     ghost.transparent=true;
+     ghost.opacity=.10;
+     ghost.depthWrite=false;
+     ghost.depthTest=true;
+     m.material=ghost;
+   }
+ });
+}
+
+function clearIsolation(){
+ meshes.forEach(m=>m.material=materialFor(m));
+ document.querySelectorAll(".part").forEach(x=>x.classList.remove("active"));
+ selected=null;
 }
 
 function selectComponent(i,row){
  document.querySelectorAll(".part").forEach(x=>x.classList.remove("active"));
  row.classList.add("active");
- focused=meshes[i];
-
- // Focus on the actual selected mesh. The material/color is never modified.
- frameObject(focused,2.8);
+ selected=meshes[i];
+ setIsolation(i);
+ frameObject(selected,3.0);
+ $("status").innerHTML="<b>Selected:</b><br>"+(selected.name||"Component")+"<br>Other components faded.";
 }
 
 function explode(v){
- $("pct").textContent=Math.round(v)+"%";
- if(!meshes.length)return;
-
- const t=v/100;
- const box=new THREE.Box3();
- originals.forEach(o=>box.expandByPoint(o.center));
+ $("pct").textContent=Math.round(v)+"%";if(!meshes.length)return;
+ const t=v/100,box=new THREE.Box3();originals.forEach(o=>box.expandByPoint(o.center));
  const center=box.getCenter(new THREE.Vector3());
-
  meshes.forEach((m,i)=>{
-   const o=originals[i];
-   const dir=o.center.clone().sub(center);
-   if(dir.lengthSq()<1e-10)dir.set(0,1,0);
-   dir.normalize();
-
+   const o=originals[i],dir=o.center.clone().sub(center);
+   if(dir.lengthSq()<1e-10)dir.set(0,1,0);dir.normalize();
    m.position.copy(o.position).add(dir.multiplyScalar(modelSize*.9*t));
-   m.quaternion.copy(o.quaternion);
-   m.scale.copy(o.scale);
+   m.quaternion.copy(o.quaternion);m.scale.copy(o.scale);
  });
 }
 
 function load(){
- const loader=new GLTFLoader();
- loader.load("RaspberryPi4.glb",g=>{
-   root=g.scene;
-   scene.add(root);
-   build();
-
-   const box=getWorldBox(root);
-   const size=box.getSize(new THREE.Vector3());
-   modelSize=Math.max(size.x,size.y,size.z)||1;
-
-   frameWhole();
-   explode(0);
-
-   $("status").innerHTML="<b>Loaded.</b><br>"+meshes.length+" mesh components.<br>Click any component to focus.";
- },undefined,e=>{
-   console.error(e);
-   $("status").innerHTML="<b>Load failed.</b><br>"+(e.message||e);
- });
+ new GLTFLoader().load("RaspberryPi4.glb",g=>{
+   root=g.scene;scene.add(root);build();
+   const b=getBox(root),s=b.getSize(new THREE.Vector3());modelSize=Math.max(...s.toArray())||1;
+   frameWhole();explode(0);
+   $("status").innerHTML="<b>Loaded.</b><br>"+meshes.length+" mesh components.<br>Click a component to isolate it.";
+ },undefined,e=>$("status").innerHTML="<b>Load failed.</b><br>"+(e.message||e));
 }
 
 $("slider").oninput=e=>explode(+e.target.value);
-
 $("reset").onclick=()=>{
- $("slider").value=0;
- explode(0);
- document.querySelectorAll(".part").forEach(x=>x.classList.remove("active"));
- focused=null;
- frameWhole();
+ $("slider").value=0;explode(0);clearIsolation();frameWhole();
+ $("status").innerHTML="<b>Full assembly.</b><br>All components visible.";
 };
-
 $("play").onclick=()=>playing=!playing;
+$("edges").onclick=()=>{edges=!edges;meshes.forEach(m=>{if(m.userData.viewerEdge)m.userData.viewerEdge.visible=edges})};
 
-$("edges").onclick=()=>{
- edges=!edges;
- meshes.forEach(m=>{if(m.userData.viewerEdge)m.userData.viewerEdge.visible=edges});
-};
-
-addEventListener("resize",()=>{
- camera.aspect=innerWidth/innerHeight;
- camera.updateProjectionMatrix();
- renderer.setSize(innerWidth,innerHeight);
-});
+addEventListener("resize",()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
 
 let last=performance.now();
 function loop(now){
- requestAnimationFrame(loop);
- const dt=(now-last)/1000;last=now;
-
- if(playing){
-   let v=+$("slider").value+dt*30;
-   if(v>=100){v=100;playing=false}
-   $("slider").value=v;
-   explode(v);
- }
- controls.update();
- renderer.render(scene,camera);
+ requestAnimationFrame(loop);const dt=(now-last)/1000;last=now;
+ if(playing){let v=+$("slider").value+dt*30;if(v>=100){v=100;playing=false}$("slider").value=v;explode(v)}
+ controls.update();renderer.render(scene,camera);
 }
-
-load();
-loop(performance.now());
+load();loop(performance.now());
 </script>
-</body>
-</html>
+</body></html>
